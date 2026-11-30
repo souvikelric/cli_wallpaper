@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const { renderDigit } = require("./digits");
+const { renderCompactDigit, renderDigit } = require("./digits");
 const os = require("node:os");
 const {
   ansiColors,
@@ -10,9 +10,19 @@ const {
 const { menuItems, moveSelection, renderMenu } = require("./menu");
 const { loadWallpaper, renderWallpaper } = require("./image_renderer");
 const {
+  dateDisplayOptions,
+  formatClock,
+  formatDateDisplay,
+  getClockWidth,
+  localeOptions,
+  timeZoneOptions,
+} = require("./clock");
+const {
   centeredColumn,
   fitText,
   getTerminalSize,
+  getTextWidth,
+  padText,
 } = require("./terminal_layout");
 
 const bottomStatusBar = (text) => {
@@ -22,7 +32,7 @@ const bottomStatusBar = (text) => {
   const textColor = "\x1b[30m";
   const resetColor = "\x1b[0m";
 
-  const paddedText = fitText(` ${text}`, columns).padEnd(columns, " ");
+  const paddedText = padText(` ${text}`, columns);
   const coloredText = `${background}${textColor}${paddedText}${resetColor}`;
 
   process.stdout.write(`\x1b[${rows};1H\x1b[2K`);
@@ -46,6 +56,11 @@ let resizeTimer;
 let clockTopRow;
 let clockColorIndex = 0;
 let use24HourTime = true;
+let showSeconds = true;
+let timeZoneIndex = 0;
+let localeIndex = 0;
+let dateDisplayIndex = 0;
+let multipleClocks = false;
 let menuOpen = false;
 let selectedMenuItem = 0;
 let wallpaper = "";
@@ -55,28 +70,35 @@ let wallpaperColumns = 0;
 let wallpaperRows = 0;
 let shuttingDown = false;
 let wallpaperRequestId = 0;
+let requestedWallpaperIndex = 0;
 
-const formatTime = () => {
-  const now = new Date();
-  let hours = now.getHours();
+const getClockDisplay = (date, timeZone = timeZoneOptions[timeZoneIndex].value) =>
+  formatClock(date, {
+    locale: localeOptions[localeIndex].value,
+    timeZone,
+    use24HourTime,
+    showSeconds,
+  });
 
-  if (!use24HourTime) {
-    hours = hours % 12 || 12;
+const getClockText = ({ time, dayPeriod }) =>
+  `${time}${dayPeriod ? ` ${dayPeriod}` : ""}`;
+
+const getStatusBarText = (date, compact = false) => {
+  const controls = `m: menu | t: theme | f: format | s:${showSeconds ? "on" : "off"} | q: quit`;
+  const resizeHint = compact ? "Resize | " : "";
+  if (!multipleClocks) {
+    return `${resizeHint}${controls}`;
   }
 
-  const formattedHours = String(hours).padStart(2, "0");
-  const minutes = String(now.getMinutes()).padStart(2, "0");
-  const seconds = String(now.getSeconds()).padStart(2, "0");
-
-  return `${formattedHours}:${minutes}:${seconds}`;
+  const primaryTimeZone = timeZoneOptions[timeZoneIndex].value;
+  const secondaryTimeZone = primaryTimeZone === "local" ? "UTC" : "local";
+  const secondaryLabel =
+    secondaryTimeZone === "local"
+      ? "Local"
+      : timeZoneOptions.find((option) => option.value === secondaryTimeZone).label;
+  const secondaryClock = getClockDisplay(date, secondaryTimeZone);
+  return `${resizeHint}${secondaryLabel} ${getClockText(secondaryClock)} | ${controls}`;
 };
-
-const formatDate = () =>
-  new Intl.DateTimeFormat("en-US", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  }).format(new Date());
 
 const cleanup = (exitCode = 0) => {
   if (shuttingDown) {
@@ -115,24 +137,19 @@ const writeCenteredText = (row, text) => {
   writeAt(row, centeredColumn(visibleText, columns), visibleText);
 };
 
-const getClockWidth = (time) =>
-  [...time].reduce(
-    (width, character) => width + (character === ":" ? 2 : 5),
-    -1,
-  );
-
-const renderClock = () => {
-  const time = formatTime();
-  const digitWidth = 4;
+const renderClock = ({ time, dayPeriod }, compact = false) => {
+  const digitWidth = compact ? 3 : 4;
   const separatorWidth = 1;
   const gapWidth = 1;
   const color = ansiColors[clockColorIndex].clock;
-  const clockWidth = getClockWidth(time);
+  const clockWidth = getClockWidth(time, digitWidth);
+  const dayPeriodWidth = getTextWidth(dayPeriod);
+  const groupWidth = clockWidth + (dayPeriod ? dayPeriodWidth + 1 : 0);
   const { columns } = getTerminalSize();
-  const startColumn = centeredColumn(" ".repeat(clockWidth), columns);
+  const startColumn = centeredColumn(" ".repeat(groupWidth), columns);
 
   for (let row = 0; row < 5; row++) {
-    writeAt(clockTopRow + row, startColumn, " ".repeat(clockWidth));
+    writeAt(clockTopRow + row, startColumn, " ".repeat(groupWidth));
   }
 
   let column = startColumn;
@@ -142,9 +159,18 @@ const renderClock = () => {
       writeAt(clockTopRow + 3, column, `${color}·\x1b[0m`);
       column += separatorWidth + gapWidth;
     } else {
-      renderDigit(Number(character), clockTopRow, column, color);
+      const renderDigitAt = compact ? renderCompactDigit : renderDigit;
+      renderDigitAt(Number(character), clockTopRow, column, color);
       column += digitWidth + gapWidth;
     }
+  }
+
+  if (dayPeriod) {
+    writeAt(
+      clockTopRow + 2,
+      startColumn + clockWidth + 1,
+      `${color}${dayPeriod}\x1b[0m`,
+    );
   }
 };
 
@@ -160,17 +186,51 @@ const renderHome = () => {
     process.stdout.write("\x1b[2J\x1b[H");
   }
 
-  const time = formatTime();
-  const fullClockWidth = getClockWidth(time);
-  if (columns < fullClockWidth || rows < 11) {
-    const contentRows = Math.max(1, rows - (rows > 1 ? 1 : 0));
-    const timeRow = Math.floor((contentRows - 1) / 2) + 1;
-    writeCenteredText(timeRow, time);
-    if (rows >= 3) {
-      writeCenteredText(Math.min(contentRows, timeRow + 1), formatDate());
+  const now = new Date();
+  const clock = getClockDisplay(now);
+  const clockText = getClockText(clock);
+  const clockGroupWidth =
+    getClockWidth(clock.time) +
+    (clock.dayPeriod ? getTextWidth(clock.dayPeriod) + 1 : 0);
+  const dateMode = dateDisplayOptions[dateDisplayIndex].value;
+  const dateLines = formatDateDisplay(now, {
+    locale: localeOptions[localeIndex].value,
+    timeZone: timeZoneOptions[timeZoneIndex].value,
+    mode: dateMode,
+  });
+  const minimumRows = 10 + dateLines.length;
+  if (columns < clockGroupWidth || rows < minimumRows) {
+    const compactClockWidth =
+      getClockWidth(clock.time, 3) +
+      (clock.dayPeriod ? getTextWidth(clock.dayPeriod) + 1 : 0);
+    const canRenderCompactClock =
+      columns >= compactClockWidth && rows >= 7;
+    if (canRenderCompactClock) {
+      clockTopRow = Math.floor((rows - 1 - 5) / 2) + 1;
+      renderClock(clock, true);
+      const compactDateMode = dateMode === "weekday" ? "weekday" : "date";
+      const compactDate = formatDateDisplay(now, {
+        locale: localeOptions[localeIndex].value,
+        timeZone: timeZoneOptions[timeZoneIndex].value,
+        mode: compactDateMode,
+      })[0];
+      writeCenteredText(clockTopRow + 5, compactDate);
+    } else {
+      const contentRows = Math.max(1, rows - (rows > 1 ? 1 : 0));
+      const timeRow = Math.floor((contentRows - 1) / 2) + 1;
+      writeCenteredText(timeRow, clockText);
+      if (rows >= 3) {
+        const compactDateMode = dateMode === "weekday" ? "weekday" : "date";
+        const compactDate = formatDateDisplay(now, {
+          locale: localeOptions[localeIndex].value,
+          timeZone: timeZoneOptions[timeZoneIndex].value,
+          mode: compactDateMode,
+        })[0];
+        writeCenteredText(Math.min(contentRows, timeRow + 1), compactDate);
+      }
     }
     if (rows > 1) {
-      bottomStatusBar("Resize for full clock | m: menu | q: exit");
+      bottomStatusBar(getStatusBarText(now, true));
     }
     return;
   }
@@ -178,20 +238,19 @@ const renderHome = () => {
   const clockHeight = 5;
   clockTopRow = Math.min(
     Math.max(3, Math.floor((rows - clockHeight) / 2) + 1),
-    rows - 8,
+    rows - 7 - dateLines.length,
   );
-  const greeting = "Time to Code!";
+  const greeting = `Time to Code! - ${timeZoneOptions[timeZoneIndex].label}`;
   writeCenteredText(clockTopRow - 2, greeting);
-  renderClock();
+  renderClock(clock);
 
-  const date = formatDate();
-  writeCenteredText(clockTopRow + 6, date);
+  dateLines.forEach((line, index) => {
+    writeCenteredText(clockTopRow + 6 + index, line);
+  });
   const memoryText = `Memory: ${getMemoryUsage()}`;
-  writeCenteredText(clockTopRow + 7, memoryText);
+  writeCenteredText(clockTopRow + 6 + dateLines.length, memoryText);
 
-  bottomStatusBar(
-    ` m: menu | t: color | f: ${use24HourTime ? "12-hour" : "24-hour"} time | q: exit`,
-  );
+  bottomStatusBar(getStatusBarText(now));
 };
 
 const renderMenuView = () => {
@@ -200,6 +259,11 @@ const renderMenuView = () => {
     "No wallpaper": wallpaper ? "off" : "on",
     Theme: `color ${clockColorIndex + 1}`,
     "Time format": use24HourTime ? "24-hour" : "12-hour",
+    Seconds: showSeconds ? "on" : "off",
+    Timezone: timeZoneOptions[timeZoneIndex].label,
+    Locale: localeOptions[localeIndex].label,
+    "Multiple clocks": multipleClocks ? "on" : "off",
+    "Date display": dateDisplayOptions[dateDisplayIndex].label,
   });
 };
 
@@ -209,15 +273,28 @@ const updateTimer = () => {
   }
 };
 
-const refreshWallpaper = async (nextIndex = wallpaperIndex) => {
+const refreshWallpaper = async (nextIndex = requestedWallpaperIndex) => {
   const requestId = ++wallpaperRequestId;
-  const loadedWallpaper = await loadWallpaper(nextIndex);
+  requestedWallpaperIndex = nextIndex;
+  let loadedWallpaper;
+  try {
+    loadedWallpaper = await loadWallpaper(nextIndex);
+  } catch (error) {
+    if (shuttingDown || requestId !== wallpaperRequestId) {
+      return;
+    }
+
+    requestedWallpaperIndex = wallpaperIndex;
+    throw error;
+  }
+
   if (shuttingDown || requestId !== wallpaperRequestId) {
     return;
   }
 
   wallpaper = loadedWallpaper.image;
   wallpaperIndex = loadedWallpaper.index;
+  requestedWallpaperIndex = loadedWallpaper.index;
   wallpaperName = loadedWallpaper.name;
   wallpaperColumns = loadedWallpaper.columns;
   wallpaperRows = loadedWallpaper.rows;
@@ -318,17 +395,31 @@ process.stdin.on("data", (key) => {
       renderMenuView();
     } else if (input === "\r" || input === "\n") {
       if (menuItems[selectedMenuItem] === "Wallpaper") {
-        refreshWallpaper(wallpaperIndex + 1).catch((error) => {
-          console.error("Unable to change wallpaper:", error.message);
+        refreshWallpaper(requestedWallpaperIndex + 1).catch((error) => {
+          if (!shuttingDown) {
+            console.error("Unable to change wallpaper:", error.message);
+          }
         });
         return;
       } else if (menuItems[selectedMenuItem] === "No wallpaper") {
+        wallpaperRequestId += 1;
+        requestedWallpaperIndex = wallpaperIndex;
         wallpaper = "";
         wallpaperName = "No wallpaper";
       } else if (menuItems[selectedMenuItem] === "Theme") {
         clockColorIndex = (clockColorIndex + 1) % ansiColors.length;
       } else if (menuItems[selectedMenuItem] === "Time format") {
         use24HourTime = !use24HourTime;
+      } else if (menuItems[selectedMenuItem] === "Seconds") {
+        showSeconds = !showSeconds;
+      } else if (menuItems[selectedMenuItem] === "Timezone") {
+        timeZoneIndex = (timeZoneIndex + 1) % timeZoneOptions.length;
+      } else if (menuItems[selectedMenuItem] === "Locale") {
+        localeIndex = (localeIndex + 1) % localeOptions.length;
+      } else if (menuItems[selectedMenuItem] === "Multiple clocks") {
+        multipleClocks = !multipleClocks;
+      } else if (menuItems[selectedMenuItem] === "Date display") {
+        dateDisplayIndex = (dateDisplayIndex + 1) % dateDisplayOptions.length;
       } else {
         menuOpen = false;
       }
@@ -347,6 +438,9 @@ process.stdin.on("data", (key) => {
     renderHome();
   } else if (input === "f") {
     use24HourTime = !use24HourTime;
+    renderHome();
+  } else if (input === "s") {
+    showSeconds = !showSeconds;
     renderHome();
   } else if (input === "\u0003" || input === "q") {
     cleanup(input === "\u0003" ? 130 : 0);

@@ -2,9 +2,21 @@ const {
   centeredColumn,
   fitText,
   getTerminalSize,
+  padText,
 } = require("./terminal_layout");
 
-const menuItems = ["Wallpaper", "No wallpaper", "Theme", "Time format", "Close"];
+const menuItems = [
+  "Wallpaper",
+  "No wallpaper",
+  "Theme",
+  "Time format",
+  "Seconds",
+  "Timezone",
+  "Locale",
+  "Multiple clocks",
+  "Date display",
+  "Close",
+];
 
 const menuTitle = [
   "█   █ █████ █   █ █   █",
@@ -31,7 +43,9 @@ const moveSelection = (selectedIndex, direction) => {
 const renderMenu = (selectedIndex, details = {}, output = process.stdout) => {
   const { columns, rows } = getTerminalSize(output);
   const width = Math.min(48, columns);
-  const titleLines = columns >= 23 && rows >= 14 ? menuTitle : ["Menu"];
+  const fullTitleHeight = menuTitle.length + menuItems.length + 4;
+  const titleLines =
+    columns >= 23 && rows >= fullTitleHeight ? menuTitle : ["Menu"];
   const height = titleLines.length + menuItems.length + 4;
   const top = Math.max(1, Math.floor((rows - height) / 2) + 1);
   const left = Math.max(1, Math.floor((columns - width) / 2) + 1);
@@ -39,7 +53,7 @@ const renderMenu = (selectedIndex, details = {}, output = process.stdout) => {
   const purple = "\x1b[95m";
   const horizontalLine = "─".repeat(width);
   const drawRow = (row, text, color = "") => {
-    const paddedText = fitText(text, width).padEnd(width);
+    const paddedText = padText(text, width);
     output.write(`\x1b[${row};${left}H${color}${paddedText}${reset}`);
   };
 

@@ -7,8 +7,46 @@ const wallpaperNames = fs
   .readdirSync(wallpapersDirectory)
   .filter((fileName) => /\.(png|jpe?g)$/i.test(fileName))
   .sort();
-let cachedImage = "";
-let cachedKey = "";
+
+const createWallpaperImageLoader = (renderImage) => {
+  let cachedImage;
+  let cachedKey;
+  let latestRequestId = 0;
+  const pendingImages = new Map();
+
+  return async (key, imagePath, options) => {
+    const requestId = ++latestRequestId;
+    if (cachedKey === key) {
+      return cachedImage;
+    }
+
+    let imagePromise = pendingImages.get(key);
+    if (!imagePromise) {
+      imagePromise = Promise.resolve().then(() =>
+        renderImage(imagePath, options),
+      );
+      pendingImages.set(key, imagePromise);
+    }
+
+    try {
+      const image = await imagePromise;
+      if (requestId === latestRequestId) {
+        cachedImage = image;
+        cachedKey = key;
+      }
+      return image;
+    } finally {
+      if (pendingImages.get(key) === imagePromise) {
+        pendingImages.delete(key);
+      }
+    }
+  };
+};
+
+const loadImage = createWallpaperImageLoader(async (imagePath, options) => {
+  const { default: terminalImage } = await import("terminal-image");
+  return terminalImage.file(imagePath, options);
+});
 
 const loadWallpaper = async (wallpaperIndex = 0) => {
   if (wallpaperNames.length === 0) {
@@ -20,32 +58,19 @@ const loadWallpaper = async (wallpaperIndex = 0) => {
     wallpaperNames.length;
   const imageName = wallpaperNames[selectedIndex];
   const imagePath = path.join(wallpapersDirectory, imageName);
-  const { default: terminalImage } = await import("terminal-image");
   const { columns, rows } = getTerminalSize();
   const imageRows = Math.max(1, rows - 1);
   const size = `${columns}x${imageRows}`;
   const cacheKey = `${selectedIndex}:${size}`;
-
-  if (cachedImage && cachedKey === cacheKey) {
-    return {
-      image: cachedImage,
-      name: imageName,
-      index: selectedIndex,
-      columns,
-      rows: imageRows,
-    };
-  }
-
-  cachedImage = await terminalImage.file(imagePath, {
+  const image = await loadImage(cacheKey, imagePath, {
     width: columns,
     height: imageRows,
     preserveAspectRatio: false,
     preferNativeRender: false,
   });
-  cachedKey = cacheKey;
 
   return {
-    image: cachedImage,
+    image,
     name: imageName,
     index: selectedIndex,
     columns,
@@ -59,6 +84,7 @@ const renderWallpaper = (image) => {
 };
 
 module.exports = {
+  createWallpaperImageLoader,
   getWallpaperCount: () => wallpaperNames.length,
   loadWallpaper,
   renderWallpaper,
