@@ -15,11 +15,24 @@ const ansiColors = [
   { clock: "\x1b[97m", background: "\x1b[107m" },
 ];
 
+let terminalActive = false;
+
 const terminalSetup = () => {
-  // Terminal setup
+  terminalActive = true;
   process.stdout.write("\x1b[?1049h"); // Alternate screen
   process.stdout.write("\x1b[?25l"); // Hide cursor
   process.stdout.write("\x1b[?7l"); // Disable scrolling
 };
 
-module.exports = { ansiColors, terminalSetup };
+const terminalRestore = () => {
+  if (!terminalActive) {
+    return;
+  }
+
+  process.stdout.write("\x1b[?25h");
+  process.stdout.write("\x1b[?7h");
+  process.stdout.write("\x1b[?1049l");
+  terminalActive = false;
+};
+
+module.exports = { ansiColors, terminalSetup, terminalRestore };

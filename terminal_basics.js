@@ -2,7 +2,11 @@
 
 const { renderDigit } = require("./digits");
 const os = require("node:os");
-const { ansiColors, terminalSetup } = require("./ansi_constants");
+const {
+  ansiColors,
+  terminalSetup,
+  terminalRestore,
+} = require("./ansi_constants");
 const { menuItems, moveSelection, renderMenu } = require("./menu");
 const { loadWallpaper, renderWallpaper } = require("./image_renderer");
 
@@ -20,8 +24,6 @@ const bottomStatusBar = (text) => {
   process.stdout.write(`\x1b[${row};1H\x1b[2K`); // Move to bottom row and clear it
   process.stdout.write(`\x1b[${row};1H${coloredText}`); // Write the status bar text
 };
-
-terminalSetup();
 
 const getMemoryUsage = () => {
   const total = os.totalmem();
@@ -44,6 +46,7 @@ let selectedMenuItem = 0;
 let wallpaper = "";
 let wallpaperIndex = 0;
 let wallpaperName = "";
+let shuttingDown = false;
 
 const formatTime = () => {
   const now = new Date();
@@ -67,19 +70,23 @@ const formatDate = () =>
     day: "numeric",
   }).format(new Date());
 
-const cleanup = () => {
+const cleanup = (exitCode = 0) => {
+  if (shuttingDown) {
+    return;
+  }
+
+  shuttingDown = true;
   clearInterval(timer);
 
-  if (process.stdin.isTTY) {
-    process.stdin.setRawMode(false);
+  try {
+    if (process.stdin.isTTY && process.stdin.isRaw) {
+      process.stdin.setRawMode(false);
+    }
+  } finally {
+    process.stdin.pause();
+    terminalRestore();
+    process.exitCode = exitCode;
   }
-  process.stdin.pause();
-
-  process.stdout.write("\x1b[?25h");
-  process.stdout.write("\x1b[?7h");
-  process.stdout.write("\x1b[?1049l");
-
-  process.exit(0);
 };
 
 const writeAt = (row, col, text) => {
@@ -162,6 +169,10 @@ const updateTimer = () => {
 
 const refreshWallpaper = async (nextIndex = wallpaperIndex) => {
   const loadedWallpaper = await loadWallpaper(nextIndex);
+  if (shuttingDown) {
+    return;
+  }
+
   wallpaper = loadedWallpaper.image;
   wallpaperIndex = loadedWallpaper.index;
   wallpaperName = loadedWallpaper.name;
@@ -177,16 +188,42 @@ if (!process.stdin.isTTY || !process.stdout.isTTY) {
   process.exit(1);
 }
 
+process.on("exit", cleanup);
+for (const [signal, exitCode] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+  ["SIGQUIT", 131],
+]) {
+  process.once(signal, () => cleanup(exitCode));
+}
+process.on("uncaughtException", (error) => {
+  cleanup(1);
+  console.error("An error occurred:", error);
+  process.exit(1);
+});
+
+process.stdin.setRawMode(true);
+terminalSetup();
+
 refreshWallpaper()
   .catch((error) => {
-    console.error("Unable to render wallpaper:", error.message);
-    renderHome();
+    if (!shuttingDown) {
+      console.error("Unable to render wallpaper:", error.message);
+      renderHome();
+    }
   })
   .finally(() => {
-    timer = setInterval(updateTimer, 1000);
+    if (!shuttingDown) {
+      timer = setInterval(updateTimer, 1000);
+    }
   });
 
 process.stdout.on("resize", () => {
+  if (shuttingDown) {
+    return;
+  }
+
   if (menuOpen) {
     renderMenuView();
     return;
@@ -198,14 +235,19 @@ process.stdout.on("resize", () => {
   }
 
   refreshWallpaper().catch((error) => {
-    console.error("Unable to resize wallpaper:", error.message);
+    if (!shuttingDown) {
+      console.error("Unable to resize wallpaper:", error.message);
+    }
   });
 });
 
-process.stdin.setRawMode(true);
 process.stdin.resume();
 
 process.stdin.on("data", (key) => {
+  if (shuttingDown) {
+    return;
+  }
+
   const input = key.toString();
 
   if (menuOpen) {
@@ -236,7 +278,7 @@ process.stdin.on("data", (key) => {
       menuOpen = false;
       renderHome();
     } else if (input === "\u0003") {
-      cleanup();
+      cleanup(130);
     }
   } else if (input === "m") {
     menuOpen = true;
@@ -248,14 +290,6 @@ process.stdin.on("data", (key) => {
     use24HourTime = !use24HourTime;
     renderHome();
   } else if (input === "\u0003" || input === "q") {
-    cleanup();
+    cleanup(input === "\u0003" ? 130 : 0);
   }
-});
-
-process.on("SIGINT", cleanup);
-
-// if error occurs, cleanup and exit
-process.on("uncaughtException", (err) => {
-  console.error("An error occurred:", err);
-  cleanup();
 });
