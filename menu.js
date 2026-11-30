@@ -1,3 +1,9 @@
+const {
+  centeredColumn,
+  fitText,
+  getTerminalSize,
+} = require("./terminal_layout");
+
 const menuItems = ["Wallpaper", "No wallpaper", "Theme", "Time format", "Close"];
 
 const menuTitle = [
@@ -22,58 +28,60 @@ const moveSelection = (selectedIndex, direction) => {
   return nextIndex;
 };
 
-const renderMenu = (selectedIndex, details = {}) => {
-  const width = 48;
-  const height = menuItems.length + 8;
-  const top = Math.max(1, Math.floor((process.stdout.rows - height) / 2));
-  const left = Math.max(
-    1,
-    Math.floor((process.stdout.columns - width) / 2) + 1,
-  );
+const renderMenu = (selectedIndex, details = {}, output = process.stdout) => {
+  const { columns, rows } = getTerminalSize(output);
+  const width = Math.min(48, columns);
+  const titleLines = columns >= 23 && rows >= 14 ? menuTitle : ["Menu"];
+  const height = titleLines.length + menuItems.length + 4;
+  const top = Math.max(1, Math.floor((rows - height) / 2) + 1);
+  const left = Math.max(1, Math.floor((columns - width) / 2) + 1);
   const reset = "\x1b[0m";
   const purple = "\x1b[95m";
   const horizontalLine = "─".repeat(width);
-  const drawRow = (row, text) =>
-    `\x1b[${row};${left}H${text.padEnd(width)}${reset}`;
+  const drawRow = (row, text, color = "") => {
+    const paddedText = fitText(text, width).padEnd(width);
+    output.write(`\x1b[${row};${left}H${color}${paddedText}${reset}`);
+  };
 
-  process.stdout.write("\x1b[2J\x1b[H");
+  output.write("\x1b[2J\x1b[H");
 
-  menuTitle.forEach((line, index) => {
-    const titleLeft = Math.max(
-      1,
-      Math.floor((process.stdout.columns - line.length) / 2) + 1,
+  if (rows < height || columns < 18) {
+    ["Terminal too small", "Resize to view menu"].slice(0, rows).forEach(
+      (line, index) => {
+        const visibleLine = fitText(line, columns);
+        output.write(
+          `\x1b[${index + 1};${centeredColumn(visibleLine, columns)}H${visibleLine}`,
+        );
+      },
     );
-    process.stdout.write(
-      `\x1b[${top + index};${titleLeft}H${purple}${line}${reset}`,
+    return;
+  }
+
+  titleLines.forEach((line, index) => {
+    const visibleLine = fitText(line, columns);
+    output.write(
+      `\x1b[${top + index};${centeredColumn(visibleLine, columns)}H${purple}${visibleLine}${reset}`,
     );
   });
 
-  const panelTop = top + menuTitle.length + 1;
-  process.stdout.write(drawRow(panelTop, `${purple}${horizontalLine}${reset}`));
+  const panelTop = top + titleLines.length + 1;
+  drawRow(panelTop, horizontalLine, purple);
 
   menuItems.forEach((item, index) => {
     const marker = index === selectedIndex ? ">" : " ";
     const value = details[item] ? `: ${details[item]}` : "";
     const text = `  ${marker} ${item}${value}`;
-    process.stdout.write(
-      drawRow(
-        panelTop + 1 + index,
-        `${index === selectedIndex ? purple : ""}${text}${reset}`,
-      ),
+    drawRow(
+      panelTop + 1 + index,
+      text,
+      index === selectedIndex ? purple : "",
     );
   });
 
-  process.stdout.write(
-    drawRow(
-      panelTop + 1 + menuItems.length,
-      `${purple}${horizontalLine}${reset}`,
-    ),
-  );
-  process.stdout.write(
-    drawRow(
-      panelTop + 2 + menuItems.length,
-      "  j/k: move    Enter: select    Esc: close",
-    ),
+  drawRow(panelTop + 1 + menuItems.length, horizontalLine, purple);
+  drawRow(
+    panelTop + 2 + menuItems.length,
+    "  j/k: move    Enter: select    Esc: close",
   );
 };
 

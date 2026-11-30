@@ -35,3 +35,5 @@ Wallpaper images are loaded from the `wallpapers` directory. PNG and JPEG files
 are supported and are cycled in filename order.
 
 The app requires an interactive terminal and works best in modern macOS Terminal, iTerm2, Windows Terminal, or other ANSI-compatible terminals.
+The clock and menu adapt to small terminal windows; enlarge the window to see
+the full clock or menu when a compact layout is shown.
